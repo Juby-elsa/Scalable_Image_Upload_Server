@@ -1,26 +1,25 @@
-"""Configuration management for the image service."""
+"""Configuration utilities for the Image Vault service."""
 
-from dataclasses import dataclass
 import os
+from dataclasses import dataclass
 from functools import lru_cache
 
 
 @dataclass(frozen=True)
-class AppConfig:
-    """System settings retrieved from environment variables."""
-    
-    aws_key: str
-    aws_secret: str
-    region_name: str
-    bucket: str
+class ServiceSettings:
+    """Immutable settings loaded from environment values."""
+
+    aws_access_key: str
+    aws_secret_key: str
+    aws_region: str
+    bucket_name: str
 
 
 @lru_cache()
-def initialize_config() -> AppConfig:
-    """Load and cache the application configuration."""
-    return AppConfig(
-        aws_key=os.getenv("AWS_ACCESS_KEY_ID", ""),
-        aws_secret=os.getenv("AWS_SECRET_ACCESS_KEY", ""),
-        region_name=os.getenv("AWS_REGION", ""),
-        bucket=os.getenv("S3_BUCKET_NAME", ""),
+def load_settings() -> ServiceSettings:
+    return ServiceSettings(
+        aws_access_key=os.getenv("AWS_ACCESS_KEY_ID", ""),
+        aws_secret_key=os.getenv("AWS_SECRET_ACCESS_KEY", ""),
+        aws_region=os.getenv("AWS_REGION", ""),
+        bucket_name=os.getenv("S3_BUCKET_NAME", ""),
     )

@@ -1,100 +1,102 @@
-"""Main API entrypoint for the Image Processing Service."""
+"""FastAPI entrypoint for the Image Vault service."""
 
 import os
 import logging
-from typing import Optional
 
-from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi import FastAPI, File, UploadFile, HTTPException, status
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from src.core.config import initialize_config
-from src.services.storage import ImageStorageHandler
+from src.core.config import load_settings
+from src.services.storage import ImageRepository
 
-# Setup application logging
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s"
 )
-logger = logging.getLogger("ImageService")
+logger = logging.getLogger("ImageVault")
 
-app = FastAPI(title="Media Upload API", version="2.0.0")
+app = FastAPI(title="Image Vault API", version="2.1.0")
 
-# Constants
-VALID_TYPES = {"image/jpeg", "image/png"}
-MAX_SIZE = 2 * 1024 * 1024
-INSTANCE_ID = os.getenv("BACKEND_PORT", "Node-X")
+VALID_IMAGE_TYPES = {"image/jpeg", "image/png"}
+MAX_UPLOAD_SIZE = 2 * 1024 * 1024
+SERVER_ID = os.getenv("BACKEND_NAME") or f"node-{os.getenv('BACKEND_PORT', 'X')}"
 
 
 @app.get("/")
-async def read_index():
-    """Serve the frontend homepage."""
+async def home():
+    """Serve the homepage."""
     return FileResponse("src/api/static/index.html")
 
 
-@app.get("/status")
-async def check_status():
-    """Service health check."""
+@app.get("/status", summary="Service health check")
+async def status_check():
     return {
-        "active": True,
-        "node": INSTANCE_ID,
-        "service": "MediaManager"
+        "online": True,
+        "instance": SERVER_ID,
+        "service": "ImageVault"
     }
 
 
-def _validate_payload(upload: UploadFile):
-    """Internal validation for incoming files."""
-    if not upload:
-        raise HTTPException(status_code=400, detail="Payload is empty")
-    
-    if upload.content_type not in VALID_TYPES:
+@app.get("/ping", summary="Lightweight availability probe")
+async def ping():
+    return {"alive": True, "node": SERVER_ID}
+
+
+def _validate_image(file: UploadFile):
+    """Verify the uploaded image payload."""
+    if not file:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No file uploaded")
+    if file.content_type not in VALID_IMAGE_TYPES:
         raise HTTPException(
-            status_code=415, 
-            detail=f"Content type {upload.content_type} is not supported"
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=f"Unsupported media type: {file.content_type}"
         )
 
 
-@app.post("/upload")
-async def handle_media_upload(file: UploadFile = File(...)):
-    """Primary endpoint for processing and storing images."""
-    logger.info(f"Processing request on instance: {INSTANCE_ID}")
-    
-    _validate_payload(file)
-    
-    # Read content
-    content = await file.read()
-    if len(content) > MAX_SIZE:
-        raise HTTPException(status_code=413, detail="File too large (Max 2MB)")
+async def _read_upload(file: UploadFile) -> bytes:
+    payload = await file.read()
+    if len(payload) > MAX_UPLOAD_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="File size exceeds the 2MB limit"
+        )
+    return payload
+
+
+@app.post("/upload", summary="Upload an image for processing")
+async def upload_image(file: UploadFile = File(...)):
+    logger.info("Upload request received by %s", SERVER_ID)
+
+    _validate_image(file)
+    payload = await _read_upload(file)
 
     try:
-        cfg = initialize_config()
-        handler = ImageStorageHandler(cfg)
-        
-        # Process: resize and upload
-        file_ext = file.filename.split(".")[-1] if "." in file.filename else "png"
-        storage_path = handler.process_and_store(content, file_ext, file.content_type)
-        
-        # Get secure link
-        download_url = handler.get_signed_link(storage_path)
-        
+        settings = load_settings()
+        repository = ImageRepository(settings)
+
+        extension = file.filename.rsplit(".", 1)[-1] if "." in file.filename else "png"
+        asset_key = repository.save_image(payload, extension, file.content_type)
+        access_url = repository.get_temporary_url(asset_key)
+
         return {
             "success": True,
             "data": {
-                "link": download_url,
-                "ref": storage_path,
-                "processed_by": INSTANCE_ID
+                "url": access_url,
+                "storage_key": asset_key,
+                "hosted_by": SERVER_ID,
             },
-            "meta": {"msg": "Image processed successfully"}
+            "message": "Image uploaded successfully"
         }
 
     except HTTPException:
         raise
-    except Exception as e:
-        logger.exception("Uncaught exception during upload")
+    except Exception as exc:
+        logger.exception("Upload pipeline failed")
         return JSONResponse(
-            status_code=500,
-            content={"success": False, "error": "Operation failed", "details": str(e)}
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"success": False, "error": "Upload failed", "details": str(exc)}
         )
 
-# Mount static uploads for local fallback
+
 app.mount("/uploads", StaticFiles(directory="src/api/static/uploads"), name="uploads")

@@ -1,4 +1,4 @@
-"""Integration tests for the restructured Media Upload API."""
+"""Integration tests for the refactored Image Vault API."""
 
 import sys
 from pathlib import Path
@@ -13,22 +13,21 @@ client = TestClient(app)
 
 
 def test_status_endpoint():
-    """Verify health check works with new naming."""
+    """Verify the health endpoint returns service status."""
     response = client.get("/status")
     assert response.status_code == 200
-    assert response.json()["active"] is True
-    assert "node" in response.json()
+    assert response.json()["online"] is True
+    assert "instance" in response.json()
 
 
 def test_empty_upload_fails():
-    """Verify error handling for missing files."""
-    # FastAPI expects a file field named 'file'
+    """Verify error handling when the upload field is omitted."""
     response = client.post("/upload")
-    assert response.status_code == 422 # FastAPI validation error for missing field
+    assert response.status_code == 422
 
 
 def test_unsupported_media_type():
-    """Verify rejection of non-image files."""
+    """Reject unsupported content types."""
     response = client.post(
         "/upload",
         files={"file": ("test.txt", b"some text", "text/plain")}
@@ -37,35 +36,43 @@ def test_unsupported_media_type():
 
 
 def test_successful_flow(monkeypatch):
-    """Verify end-to-end flow with mocks."""
-    
-    class MockHandler:
-        def __init__(self, cfg): pass
-        def process_and_store(self, data, ext, mime):
-            return "cdn/uploads/mock-id.png"
-        def get_signed_link(self, path):
-            return f"https://s3.mock.com/{path}?token=abc"
+    """Verify the upload path with mocked storage backend."""
 
-    # Mock initialization and handler
-    monkeypatch.setattr("src.api.server.initialize_config", lambda: SimpleNamespace(
-        aws_key="key", aws_secret="secret", bucket="bucket", region_name="us-east-1"
-    ))
-    monkeypatch.setattr("src.api.server.ImageStorageHandler", MockHandler)
+    class MockRepository:
+        def __init__(self, settings):
+            pass
+
+        def save_image(self, data, ext, content_type):
+            return "uploads/mock-id.png"
+
+        def get_temporary_url(self, key):
+            return f"https://storage.example.com/{key}?token=abc"
+
+    monkeypatch.setattr(
+        "src.api.server.load_settings",
+        lambda: SimpleNamespace(
+            aws_access_key="key",
+            aws_secret_key="secret",
+            aws_region="us-east-1",
+            bucket_name="bucket"
+        )
+    )
+    monkeypatch.setattr("src.api.server.ImageRepository", MockRepository)
 
     response = client.post(
         "/upload",
         files={"file": ("image.png", b"fake-data", "image/png")}
     )
-    
+
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is True
-    assert "link" in data["data"]
-    assert "mock-id.png" in data["data"]["ref"]
+    assert "url" in data["data"]
+    assert "mock-id.png" in data["data"]["storage_key"]
 
 
 def test_oversized_file():
-    """Verify rejection of files > 2MB."""
+    """Reject uploads that exceed the size limit."""
     huge_data = b"x" * (2 * 1024 * 1024 + 100)
     response = client.post(
         "/upload",
